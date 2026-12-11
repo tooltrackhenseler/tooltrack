@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>QR-Scanner – ToolTrack</title>
+  <script defer src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" integrity="sha512-r6rDA7W6ZeQhvl8S7yRVQUKVHdexq+GAlNkNNqVC7YyIV+NwqCTJe2hDWCiffTyRNOeGEzRRJ9ifvRm/HCzGYg==" crossorigin="anonymous"></script>
+  <style>
+    body{margin:0;background:#181b1f;color:#f8f8f8;font:1rem/1.5 system-ui,sans-serif}
+    main{max-width:31rem;margin:auto;padding:1.2rem}
+    h1{font-size:1.65rem;line-height:1.2;margin:.5rem 0 1rem}
+    #reader{background:#101112;border-radius:.75rem;overflow:hidden}
+    #reader video{display:block;width:100%;height:auto}
+    label{display:block;margin:.75rem 0 .25rem}
+    textarea,button{box-sizing:border-box;font:inherit;width:100%;border-radius:.5rem;padding:.7rem}
+    textarea{background:#282b30;color:inherit;border:1px solid #abaaaf;resize:vertical}
+    button{margin-top:.65rem;background:#efefef;color:#171819;border:0;font-weight:650;cursor:pointer}
+    button.primary{background:#f9d548}
+    button:disabled{opacity:.55;cursor:default}
+    button:focus-visible,textarea:focus-visible{outline:2px solid #f9d548;outline-offset:3px}
+    [hidden]{display:none}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>ToolTrack QR-Scanner</h1>
+    <div id="reader"></div>
+    <p id="status" role="status">Tippe auf „Kamera starten“ und halte den QR-Code ins Bild.</p>
+    <button id="start" class="primary" type="button">Kamera starten</button>
+    <button id="stop" type="button" hidden>Kamera stoppen</button>
+    <section id="result" hidden>
+      <label for="code">Erkannter QR-Inhalt</label>
+      <textarea id="code" rows="3" readonly></textarea>
+      <button id="send" class="primary" type="button" hidden>In ToolTrack übernehmen</button>
+      <button id="copy" type="button">QR-Inhalt kopieren</button>
+      <button id="again" type="button">Erneut scannen</button>
+    </section>
+  </main>
+  <script>
+    const element = id => document.getElementById(id);
+    const status = element('status');
+    const params = new URLSearchParams(location.hash.slice(1));
+    const nonce = params.get('nonce') || '';
+    const appOrigin = params.get('appOrigin') || '';
+    const validReturnOrigin = /^https:\/\/(?:(?:[a-z0-9-]+-)?script\.googleusercontent\.com|script\.google\.com)$/i.test(appOrigin);
+    const openerWindow = window.opener;
+    const canReturn = Boolean(openerWindow && validReturnOrigin && /^[a-f0-9-]{36}$/i.test(nonce));
+    let scanner = null;
+    let running = false;
+    let starting = false;
+    let result = '';
+    let acknowledgementTimer;
+
+    async function stopCamera() {
+      if (running) {
+        running = false;
+        try { await scanner.stop(); } catch { /* The browser may already have stopped the camera. */ }
+      }
+      element('stop').hidden = true;
+      element('start').disabled = starting;
+    }
+
+    async function scanned(text) {
+      if (result || typeof text !== 'string' || !text.trim() || text.length > 4096) return;
+      result = text;
+      await stopCamera();
+      element('code').value = result;
+      element('start').hidden = true;
+      element('result').hidden = false;
+      element('send').hidden = !canReturn;
+      element('send').disabled = false;
+      status.textContent = canReturn ? 'QR-Code erkannt. Du kannst ihn jetzt in ToolTrack übernehmen.'
+        : 'QR-Code erkannt. Kopiere ihn und füge ihn in ToolTrack unter „QR-Inhalt manuell einfügen“ ein.';
+    }
+
+    async function startCamera() {
+      if (starting || running) return;
+      starting = true;
+      result = '';
+      element('result').hidden = true;
+      element('start').hidden = false;
+      element('start').disabled = true;
+      status.textContent = 'Kamera wird gestartet …';
+      try {
+        if (typeof Html5Qrcode === 'undefined') throw new Error('Der Scanner konnte nicht geladen werden. Lade die Seite neu.');
+        scanner ??= new Html5Qrcode('reader', {verbose:false});
+        await scanner.start({facingMode:'environment'}, {
+          fps:15,
+          qrbox:(width, height) => {
+            const size = Math.floor(Math.min(width, height) * 0.7);
+            return {width:size, height:size};
+          },
+        }, scanned, () => {});
+        running = true;
+        if (result) {
+          await stopCamera();
+          return;
+        }
+        element('stop').hidden = false;
+        status.textContent = 'Kamera läuft. Halte den QR-Code in den Rahmen.';
+      } catch (error) {
+        const message = String(error?.message || error);
+        status.textContent = /NotAllowed|Permission|denied/i.test(message)
+          ? 'Erlaube den Kamerazugriff für diese Scanner-Seite in deinem Browser.'
+          : 'Kamera konnte nicht gestartet werden. ' + message;
+      } finally {
+        starting = false;
+        element('start').disabled = running;
+      }
+    }
+
+    element('start').addEventListener('click', startCamera);
+    element('again').addEventListener('click', startCamera);
+    element('stop').addEventListener('click', async () => {
+      await stopCamera();
+      status.textContent = 'Kamera gestoppt.';
+    });
+    element('send').addEventListener('click', () => {
+      if (!canReturn || !result) return;
+      element('send').disabled = true;
+      acknowledgementTimer = setTimeout(() => {
+        status.textContent = 'Übernahme konnte nicht bestätigt werden. Kopiere den QR-Inhalt und füge ihn in ToolTrack ein.';
+        element('send').disabled = false;
+      }, 2000);
+      openerWindow.postMessage({type:'tooltrack-qr-result', nonce, text:result}, appOrigin);
+    });
+    window.addEventListener('message', event => {
+      if (!canReturn || event.source !== openerWindow || event.origin !== appOrigin
+        || event.data?.type !== 'tooltrack-qr-received' || event.data.nonce !== nonce) return;
+      clearTimeout(acknowledgementTimer);
+      status.textContent = 'QR-Code übernommen. Du kannst diesen Tab schließen.';
+      window.close();
+    });
+    element('copy').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(result);
+        status.textContent = 'Kopiert. Füge den QR-Inhalt in ToolTrack unter „QR-Inhalt manuell einfügen“ ein.';
+      } catch {
+        element('code').focus();
+        element('code').select();
+        status.textContent = 'Der QR-Inhalt ist markiert. Du kannst ihn über das Menü deines Browsers kopieren.';
+      }
+    });
+    window.addEventListener('pagehide', stopCamera);
+  </script>
+</body>
+</html>
